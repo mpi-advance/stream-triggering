@@ -291,8 +291,7 @@ LibfabricInstance::~LibfabricInstance()
     check_libfabric(fi_close(&(fabric)->fid));
 }
 
-/**
- * @brief A GPU kernel for triggering a counter by adding a value to it.
+/** @brief A GPU kernel for triggering a counter by adding a value to it.
  * @details Note that to add to the counter, we have to assign a value to the MMIO
  * address.
  * @param [in, out] cntr The MMIO address of the NIC counter to add to.
@@ -303,8 +302,7 @@ __global__ void add_to_counter(uint64_t* cntr, size_t value)
     *cntr = value;
 }
 
-/**
- * @brief A GPU kernel for triggering multiple counters in a single kernel.
+/** @brief A GPU kernel for triggering multiple counters in a single kernel.
  * @details Currently this function only supports triggering by adding "1" to each
  * counter (via assignment). The kernel also assumes that the object passed will fit in
  * the kernel-argument space of a GPU (hence why it is not a pointer type).
@@ -321,8 +319,7 @@ __global__ void add_to_counters(GPUTriggers triggers)
     }
 }
 
-/**
- * @brief Spin wait on a memory address until it hits a specified value.
+/** @brief Spin wait on a memory address until it hits a specified value.
  * @details Unlike ::add_to_counter(), the address passed to this function can be any GPU
  * memory (as long as it can update while the GPU is reading it). Generally launched as a
  * <<<1,1>>> kernel.
@@ -338,8 +335,7 @@ __global__ void wait_on_completion(volatile size_t* comp_addr, size_t goal_value
     }
 }
 
-/**
- * @brief Spin wait on multiple memory addresses until each hits a specified value.
+/** @brief Spin wait on multiple memory addresses until each hits a specified value.
  * @details Each address is checked sequentially, and each address can have its own
  * completion value. Like ::add_to_counters(), the parameter to this function is also
  * assumed to fit in the kernel-argument space of a GPU.
@@ -358,10 +354,22 @@ __global__ void wait_on_completions(GPUCompletions completions)
     }
 }
 
-/**
- * @brief [TODO]
- * @param [in] completions
- * @param [in] copies
+/** @brief Spin wait on multiple memory addresses until each hits a specified value and
+ * then carry out any final copies to user buffers.
+ * @details The first phase of this function (the waiting) is akin to how
+ * ::wait_on_completions() works, though because this function may have more threads, only
+ * the first one actually does any waiting. Once all threads of the kernel have
+ * synchronized, the kernel iterates over @p copies to carry out copying from a buffer to
+ * the user's final buffer. The process of iterating is not parallelized among threads,
+ * but the copying of bytes is. All kernel threads then synchronize again before the first
+ * thread triggers each of the CTS counters in @p copies.
+ *
+ * This function must be launched as a single block.
+ *
+ * @param [in] completions A struct containing an array of completions to work over.
+ * @param [in] copies A struct containing an array of details on the copy operations to
+ * work on as well as the credit CTS counters to trigger.
+ * @sa GPUCompletions
  */
 __global__ void wait_and_copy(GPUCompletions completions, GPUCreditCopies copies)
 {
@@ -424,9 +432,15 @@ __global__ void flush_buffer()
 }
 
 #if defined(USE_TIOGA)
-/** @brief [TODO]
- * @param [out] location [TODO]
- * @param [in] value [TODO]
+/** @brief A special function for MI250X GPUs that need finer control over how memory gets
+ * flushed.
+ * @details This function helps with the HIP-based protocols that are copying multiple
+ * things at once, but need to ensure a particular ordering. This function carries out the
+ * "second" copy (aka the completion value and now done as a store) AFTER fencing on the
+ * completion/flush of the previous copy. The second copy (store) also has a fence after
+ * it. This kernel is intended only for coarse-grained memory on MI250X GPUs.
+ * @param [out] location The location to copy to (usually on a Peer's GPU)
+ * @param [in] value The value to write in the peer's GPU.
  */
 __global__ void release_store(size_t* location, size_t value)
 {

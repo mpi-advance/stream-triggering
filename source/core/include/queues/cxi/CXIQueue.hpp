@@ -130,8 +130,7 @@ public:
      */
     void enqueue_startall(std::vector<std::shared_ptr<Request>> requests) override;
 
-    /** [UPDATE]
-     * @brief Enqueue kernel(s) to wait on the completion of operations.
+    /** @brief Enqueue kernel(s) to wait on the completion of operations.
      * @details This function, like CXIQueue::enqueue_startall(), adds kernels related to
      * communication to the GPU stream. For all of the passed Communication::Request
      * objects, this function collects their completion buffers (and their goal
@@ -150,6 +149,14 @@ public:
      * called on them. The ones that return ::WaitStatus::NOT_NEEDED are presumed to have
      * launched their own wait kernel. ::WaitStatus::GLOBAL_KERNEL means the operation's
      * completion buffer will be added into the kernel to be waited on.
+     * ::WaitStatus::CREDIT_FUSED means that this operation needs to copy from a buffer
+     * into the final receive buffer, and thus needs a special kernel. This special kernel
+     * (::wait_and_copy()) carries out the waits like the global kernel does for all
+     * operations that return ::WaitStatus::GLOBAL_KERNEL or ::WaitStatus::CREDIT_FUSED
+     * before carrying out the copies (and final triggers) requested by actions returning
+     * ::WaitStatus::CREDIT_FUSED. Note that this means if there is a single
+     * ::WaitStatus::CREDIT_FUSED, then ::wait_and_copy() is used instead of
+     * ::wait_on_completions().
      *
      * Any collective operation will be deferred to HIPQueue::enqueue_waitall() after the
      * point-to-point operations have been handled.

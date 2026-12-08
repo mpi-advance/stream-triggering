@@ -31,9 +31,10 @@ enum class WaitStatus
 {
     /** @brief The operation has enqueued its own kernel for waiting. */
     NOT_NEEDED = 0,
-    /** @brief The operation would like to be added to the "mega" wait kernel. */
+    /** @brief The operation would like to be added to a "mega" wait kernel. */
     GLOBAL_KERNEL = 1,
-    /** @brief [TODO] */
+    /** @brief The operation would like to be in a "mega" wait kernel but it needs to
+     * copy data over. */
     CREDIT_FUSED = 2,
 };
 
@@ -65,32 +66,39 @@ struct GPUCompletions
 using GPUTriggerDescription = uint64_t*;
 
 /**
- * @brief [TODO]
- * @details
+ * @brief Details about how the data should be copied out of the credit buffer.
+ * @details Contains a source (which credit buffer) and destination (which user buffer),
+ * along with the size to copy and the counter to trigger for the "credit is free" control
+ * message.
  */
 struct GPUCreditCopy
 {
-    /** @brief [TODO] */
+    /** @brief The address of the credit buffer to copy from. */
     const void* temp_buffer;
-    /** @brief [TODO] */
+    /** @brief The address of the user buffer to copy the data into. */
     void* user_buffer;
-    /** @brief [TODO] */
+    /** @brief The number of bytes to move in the copy kernel. */
     size_t size;
-    /** @brief [TODO] */
+    /** @brief Address of the MMIO counter to trigger the sending of the "credit-ready"
+     * control message. */
     uint64_t* cntr;
 };
 
 /**
- * @brief [TODO]
- * @details
+ * @brief A set of copy actions to be put into the kernel's parameter space.
+ * @details This object is done this way to avoid explicitly copying this object into GPU
+ * memory. Currently only supports GPUCreditCopies::MAX_COPIES different copies in a kernel.
+ * @sa ::wait_and_copy()
  */
 struct GPUCreditCopies
 {
-    /** @brief [TODO] */
+    /** @brief Limit of how many copies can be carried out by a single kernel. */
     static constexpr size_t MAX_COPIES = 16;
-    /** @brief [TODO] */
+    /** @brief The array of copy operations to carry out.
+     * @details Maxes out on GPUCreditCopies::MAX_COPIES.
+     */
     GPUCreditCopy buffer[MAX_COPIES];
-    /** @brief [TODO] */
+    /** @brief How many copies are actually enqueued. */
     size_t actual_size;
 };
 
@@ -240,8 +248,15 @@ public:
         throw std::runtime_error("Request was unable to offer trigger description");
     }
 
-    /** @brief [TODO]
-     * @return
+    /** @brief Generate a ::GPUCreditCopy for the operation.
+     * @details Note that not all classes will need an explicit copy kernel to move the
+     * data into the correct place, and thus may not have anything to return. It is up to
+     * the caller to check the return of CXIRequest::wait_gpu(). Generally, this method
+     * should be called when ::WaitStatus::CREDIT_FUSED is returned.
+     *
+     * The base version will throw an exception if called.
+     * @return A ::GPUCreditCopy on how to carry out the copy to the final user buffer
+     * (throws runtime error in base version).
      */
     virtual GPUCreditCopy get_credit_copy()
     {

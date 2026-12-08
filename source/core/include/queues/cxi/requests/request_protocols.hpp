@@ -353,7 +353,7 @@ public:
     }
 
 protected:
-    /** [UPDATE] @brief Carry out enqueueing the actions needed to perform an IPC-based
+    /** @brief Carry out enqueueing the actions needed to perform an IPC-based
      * send operation.
      * @details If this is the first time the operation is to be enqueued, open the IPC
      * handles to the peer's buffers. Then move the data, and a completion signal, as two
@@ -362,6 +362,11 @@ protected:
      * This approach does not need any waiting kernels because the asynchronous
      * device mem-copies are already enqueued onto a stream by the HIP API, so when those
      * actions have completed, the data has been delivered to the other side.
+     *
+     * On MI250X GPUs, this function will carry out additional fencing between the copies
+     * (via ::release_store() which technically also does the second copy) if the buffer
+     * is coarse-grained. This is to ensure that the copy of the true data has arrived
+     * before the copy of the completion signal.
      *
      * *BUG*: There seems to be a bug with HIP IPC on ROCm 6.4.X (possibly just on LLNL's
      * Tuolumne), where IPC moves over 32k require synchronization with the OTHER side
@@ -506,7 +511,7 @@ private:
  *
  * This protocol works by having the sending side essentially lower the threshold for the
  * first "credit slack" number of times so that it only depends on the trigger for the
- * first time each slot is used. After that, it depends on getting the "credit is free"
+ * first time each slot is used. After that, it depends on getting the "credit-ready"
  * message back from the other process. This message is essentially a "clear-to-send" that
  * has been set up to go after the receiver has processed a message.
  *
@@ -597,7 +602,7 @@ protected:
      * operation.
      * @details Each start will cycle through the remote credit buffer slots it can use.
      * The first time each slot is used, the triggering threshold only depends on the
-     * sender's trigger. After that, it depends on the "credit is free" message from the
+     * sender's trigger. After that, it depends on the "credit-ready" message from the
      * peer process. Beyond adjusting the remote memory region offset and the triggering
      * counter to use, this function behaves similarly to ::CXISend::start_derived().
      * @param [in] trigger_cntr The global hardware counter that could be used to trigger
@@ -1003,8 +1008,7 @@ private:
     Match::Protocol::SelfBundle self_data;
 };
 
-/** [UPDATE]
- * @brief Implementation of Communication::Protocol::CREDIT for receive operations
+/** @brief Implementation of Communication::Protocol::CREDIT for receive operations
  * @details In terms of libfabric deferred work queue entries, this class behaves
  * similarly to ::CXIRecvRndv. That is, there is one deferred work queue for the CTS and
  * one for the local completion. However, unlike that class, this class makes its own
@@ -1012,13 +1016,13 @@ private:
  * are sent AFTER the receive is processed, since these "clear-to-send" act more like
  * "credit-ready". Each time the receive operation is started, it cycles which remote CTS
  * buffer it will write to.
- * The biggest difference for this class is that it provides its own wait kernel, and does
- * NOT use the normal waiting kernel used in CXIQueue::enqueue_waitall().
- * Credit based operations are used for off-node regular sends that are at or below the
- * rendezvous protocol cutoff (::Communication::CREDIT_SIZE_CUTOFF).
+ * The biggest difference for this class is that it needs a special wait kernel, and thus
+ * provides support for CXIRequest::get_credit_copy(). Credit based operations are used
+ * for off-node regular sends that are at or below the rendezvous protocol cutoff
+ * (::Communication::CREDIT_SIZE_CUTOFF).
  *
  * This class private inherits from Memory::OwnedBuffer so that it can safely create the
- * before the ::CXIRecvBase parent class attempts to register the buffer.
+ * buffer before the ::CXIRecvBase parent class attempts to register the buffer.
  *
  * @sa CXISendCredit
  */
@@ -1076,26 +1080,26 @@ public:
                                          comm_b);
     }
 
-    /** [UPDATE]
-     * @brief Perform GPU actions related to waiting on the operation.
-     * @details This method first figures out which "credit" buffer this receive operation
-     * will need to copy out from. It then enqueues the custom kernel that waits for the
-     * data to come in, copies it over to the receive buffer, and then triggers the CTS
-     * back to the sender.
+    /** @brief Perform GPU actions related to waiting on the operation.
+     * @details Currently only calls CXICounter::up_use_count() on
+     * CXIRecvCredit::credit_trigger_cntr.
      * @param [in] the_stream The GPU stream that should be enqueued to.
-     * @return ::WaitStatus::NOT_NEEDED as this method created its own kernel to do the
-     * waiting in.
+     * @return ::WaitStatus::CREDIT_FUSED to request a copy kernel.
      */
     WaitStatus wait_gpu(hipStream_t* the_stream) override;
 
-    /** @brief [TODO]
-     * @return
+    /** @brief Prepares a ::GPUCreditCopy to move from a credit buffer to the user buffer.
+     * @details This method first figures out which "credit" buffer this receive operation
+     * will need to copy out from. The exact credit buffer to copy from is based on how
+     * many times this operation has been started. It then builds the ::GPUCreditCopy that
+     * holds details about the copy and counter to trigger for the CTS on the peer.
+     * @return A ::GPUCreditCopy with details about the copy to perform, as well as the
+     * counter to use to trigger the "credit-ready" back to the sender.
      */
     GPUCreditCopy get_credit_copy() override;
 
 protected:
-    /** [REVIEW]
-     * @brief Prepares the deferred work queue items for the receiving side of the credit
+    /** @brief Prepares the deferred work queue items for the receiving side of the credit
      * protocol.
      * @details This method does not use any of the provided parameters (uses its own
      * counter, and does not add anything to the stream here).
@@ -1105,7 +1109,7 @@ protected:
      * queue item that tracks local completion.
      * @return ::TriggerStatus::NOT_NEEDED to indicate that this operation does not need
      * any triggering assistance. This protocol will trigger the CTS on its own
-     * at the end of its waiting kernel.
+     * at the end of its waiting kernel (::wait_and_copy()).
      */
     TriggerStatus start_derived(CXICounter&, hipStream_t*) override
     {
