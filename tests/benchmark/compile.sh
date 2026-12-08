@@ -25,11 +25,14 @@ if [ -n "$CUSTOM_MODULE_FILE" ]; then
     module_command="-m ${CUSTOM_MODULE_FILE}"
 fi
 
-ST_PATH=${HOME}/apps/stream-trigger
+# ST_PREFIX: where install.sh (or stream-triggering-data's build script) installed the library
+ST_PATH="${ST_PREFIX:-${HOME}/apps/stream-trigger}"
 
 cd ..
-python3 compile.py -f benchmark/pingpong_st_db.cpp -C -T -S $ST_PATH ${module_command}
-python3 compile.py -f benchmark/pingpong_st.cpp -C -T -S $ST_PATH ${module_command}
+python3 compile.py -f benchmark/pingpong_st_db.cpp -C -H -T -S $ST_PATH ${module_command}
+python3 compile.py -f benchmark/pingpong_st.cpp -C -H -T -S $ST_PATH ${module_command}
+python3 compile.py -f benchmark/pingpong_st_raw.cpp -C -H -T -S $ST_PATH ${module_command}
 python3 compile.py -f benchmark/pingpong_mpi_db.cpp ${module_command}
 python3 compile.py -f benchmark/pingpong_mpi.cpp ${module_command}
+python3 compile.py -f benchmark/pingpong_mpi_raw.cpp ${module_command}
 python3 compile.py -f benchmark/pingpong_ipc.cpp ${module_command}

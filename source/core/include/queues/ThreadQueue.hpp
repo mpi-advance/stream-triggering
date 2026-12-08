@@ -1,64 +1,69 @@
 #ifndef ST_THREAD_QUEUE
 #define ST_THREAD_QUEUE
 
+#include <atomic>
 #include <memory>
 
-#include "abstract/entry.hpp"
 #include "abstract/queue.hpp"
 
-class ThreadQueueEntry : public QueueEntry
-{
-public:
-    ThreadQueueEntry(std::shared_ptr<Request> req) : QueueEntry(req)
-    {
-        start_location  = new Progress::CounterType();
-        *start_location = 0;
-        wait_location   = new Progress::CounterType();
-        *wait_location  = 0;
-    }
+/**
+ * @file ThreadQueue.hpp
+ * @brief Code for the implementation of a thread-based Queue backend.
+ * @details See ::ThreadQueue class description for limitations of this backend.
+ */
 
-    ~ThreadQueueEntry()
-    {
-        delete start_location;
-        delete wait_location;
-    }
-};
-
+/**
+ * @brief A Queue implementation that uses threads (and MPI) as its main backend.
+ * @details This queue implementation is essentially just a progress thread that uses MPI
+ * to perform the communication requests it receives. As such, this backend makes no
+ * attempts to manually interact or align with any GPU operations the user may have
+ * started. There is no way to give a GPU stream to this class so when using this
+ * backend in real code, the user must still take care to synchronize with any GPU kernels
+ * they are doing (if needed). See Progress::Engine for details on how the progress
+ * thread spawns.
+ * @sa Queue
+ */
 class ThreadQueue : public Queue
 {
 public:
+    /** @brief Default constructor, only has a specific debug print. */
     ThreadQueue()
     {
         Print::out("Thread Queue init-ed");
     }
+    /** @brief Default destructor. */
     ~ThreadQueue() = default;
 
-    void enqueue_operation(std::shared_ptr<Request> request) override
+    /** @brief Enqueue the starts of a set of operations to the ::ThreadQueue.
+     * @details Effectively offloads the starting to Queue::build_start(). Since this
+     * thread implementation is the "stream", it goes ahead and immediately marks the
+     * triggering counter to the triggering threshold (after enqueueing the start of the
+     * operations).
+     * @param [in] requests The vector of Communication::Request objects to enqueue the
+     * start of.
+     * @sa Queue::build_start()
+     */
+    void enqueue_startall(std::vector<std::shared_ptr<Request>> requests) override
     {
-        size_t request_id = request->getID();
-        if (!request_cache.contains(request_id))
-        {
-            // Also converts to InternalRequest
-            request_cache.emplace(request_id,
-                                  std::make_unique<ThreadQueueEntry>(request));
-        }
-
-        QueueEntry& req = *request_cache.at(request_id);
-        req.increment();
-        progress_engine.enqueued_start(req);
-        entries.push_back(req);
+        Progress::CounterType target = build_start(requests);
 
         /* Basic thread implementation can instantly start request. */
-        *(req.get_start_location()) = req.get_threshold();
+        std::atomic_ref<Progress::CounterType>(*start_signal)
+            .store(target, std::memory_order_release);
     }
 
-    void enqueue_waitall() override
+    /** @brief Enqueue the wait for a set of operations to the ::ThreadQueue.
+     * @details Just calls out to Queue::build_wait().
+     * @param [in, out] requests The Communication::Request operations to have their wait
+     * enqueued.
+     * @param [out] statuses A pointer to an array of MPI_Status objects to be filled in
+     * upon the completion of the waitall. Pointer should be valid until the waitall is
+     * done. Null pointer is mapped to MPI_STATUS_IGNORE.
+     */
+    void enqueue_waitall(std::vector<std::shared_ptr<Request>> requests,
+                         MPI_Status*                           statuses) override
     {
-        for (QueueEntry& entry : entries)
-        {
-            progress_engine.enqueued_wait(entry);
-        }
-        entries.clear();
+        build_wait(requests, statuses);
     }
 };
 

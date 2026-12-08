@@ -1,7 +1,7 @@
 #!/bin/bash
 #flux: --nodes=2
 #flux: --nslots=2
-#flux: --time=35m
+#flux: --time-limit=1.5h
 #flux: --queue=pbatch
 #flux: --gpus-per-slot=1
 #flux: --output=../scratch/flux/{{jobid}}.out
@@ -13,7 +13,9 @@
 # ulimit -c unlimited
 USE_ROCPROF=false
 
-export LD_LIBRARY_PATH=$LD_LIBRARY_PATH:${HOME}/apps/stream-trigger/lib
+# ST_PREFIX: where install.sh (or stream-triggering-data's build script) installed the library
+ST_PREFIX="${ST_PREFIX:-${HOME}/apps/stream-trigger}"
+export LD_LIBRARY_PATH=$LD_LIBRARY_PATH:${ST_PREFIX}/lib
 #export HSA_USE_SVM=0
 export HSA_XNACK=1
 #export MPICH_ASYNC_PROGRESS=1
@@ -29,18 +31,14 @@ cd ..
 
 ### 1. Robust Module Loading
 SYSTEM="${LCSCHEDCLUSTER}"
-#MOD_FILE="../install_setup/${SYSTEM}_modules.txt"
-MOD_FILE="../install_setup/tuolumne_rocm7_modules.txt"
-
-if [ -f "$MOD_FILE" ]; then
-    MODULES=$(grep -v '^\s*#' "$MOD_FILE" | grep -v '^\s*$' || true)
-    module load $MODULES
-else
-    echo "Warning: Module file not found at $MOD_FILE"
-fi
+source "$(git rev-parse --show-toplevel)/install_setup/st_env.sh"
+# Default to the modules install.sh built the library with
+MOD_FILE="${MOD_FILE:-$(st_build_module_file "${ST_ROOT}/build")}"
+st_load_modules ${MOD_FILE:+-m "$MOD_FILE"}
 
 ### 2. Output File Setup (Simplified)
-USER_BASE="$HOME/git/stream-triggering/tests/scratch"
+# ST_BENCH_OUT: base directory for outputs (defaults to this checkout's tests/scratch)
+USER_BASE="${ST_BENCH_OUT:-${ST_ROOT}/tests/scratch}"
 mkdir -p "$USER_BASE/output" # Ensure directory exists
 TARGET="$USER_BASE/output/$SYSTEM-$(date +%m-%d-%H%M%S).out"
 touch "$TARGET"
@@ -131,19 +129,21 @@ for (( exp=START_EXP; exp<=END_EXP; exp++ )); do
     BUFF_SIZE=$((2 ** exp))
 
     if [ "$BUFF_SIZE" -ge 16777216 ]; then
-        NUM_ITERS=500
+        NUM_ITERS=1000
     elif [ "$BUFF_SIZE" -ge 1048576 ]; then
-        NUM_ITERS=5000
+        NUM_ITERS=10000
     else
-        NUM_ITERS=50000
+        NUM_ITERS=100000
     fi
 
     echo "Starting round: $NUM_ITERS $BUFF_SIZE"
 
     run_tests "st" "cxi-coarse"
     run_tests "mpi"
-    export MPIA_ST_DISABLE_CREDIT=1
-    do_on_node=false do_db=false run_tests "st" "cxi-coarse" "no-credit"
-    unset MPIA_ST_DISABLE_CREDIT
+    do_db=false run_tests "mpi_raw"
+    do_db=false run_tests "st_raw" "cxi-coarse"
+    #export MPIA_ST_DISABLE_CREDIT=1
+    #do_on_node=false do_db=false run_tests "st" "cxi-coarse" "no-credit"
+    #unset MPIA_ST_DISABLE_CREDIT
     do_off_node=false do_db=false run_tests "ipc" 
 done
