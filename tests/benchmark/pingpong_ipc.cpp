@@ -8,8 +8,8 @@ __global__ void set_buffer(int* buffer, int value)
 }
 
 // gfx90a (USE_TIOGA) with coarse memory: HIP's copies don't write back L2, so a copied
-// flag (and the data) can sit in the sender's L2 forever (Frontier, 2026-11-27). There,
-// signal with a kernel and end the wait with an acquire; elsewhere, use copies as before.
+// flag (and the data) can sit in the sender's L2 forever. There, signal with a kernel and
+// end the wait with an acquire; elsewhere, use copies as before.
 #if defined(USE_TIOGA) && !defined(FINE_GRAINED_TEST)
 #define SIGNAL_WITH_KERNEL
 // The first fence writes back the data, the second the flag itself.

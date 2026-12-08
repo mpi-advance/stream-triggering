@@ -13,7 +13,7 @@
 # ulimit -c unlimited
 USE_ROCPROF=false
 
-# ST_PREFIX: where install.sh (or the meta repo's build script) installed the library
+# ST_PREFIX: where install.sh (or stream-triggering-data's build script) installed the library
 ST_PREFIX="${ST_PREFIX:-${HOME}/apps/stream-trigger}"
 export LD_LIBRARY_PATH=$LD_LIBRARY_PATH:${ST_PREFIX}/lib
 #export HSA_USE_SVM=0

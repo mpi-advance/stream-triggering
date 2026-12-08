@@ -397,9 +397,8 @@ protected:
 #if defined(USE_TIOGA)
         // gfx90a: HIP's peer copies end with an agent-scope release, which doesn't write
         // back L2, so coarse peer memory (MTYPE NC) can stay in our L2 and the count can
-        // reach the peer before the data, or not at all (Frontier, 2026-11-26/27). Fine
-        // (MTYPE UC) bypasses L2. release_store writes L2 back, stores the count, and
-        // writes it back.
+        // reach the peer before the data, or not at all. Fine (MTYPE UC) bypasses L2.
+        // release_store writes L2 back, stores the count, and writes it back.
         if (base_req.needs_gpu_flush())
         {
             release_store<<<1, 1, 0, *the_stream>>>((size_t*)peer_true_completion,

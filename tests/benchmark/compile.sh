@@ -25,7 +25,7 @@ if [ -n "$CUSTOM_MODULE_FILE" ]; then
     module_command="-m ${CUSTOM_MODULE_FILE}"
 fi
 
-# ST_PREFIX: where install.sh (or the meta repo's build script) installed the library
+# ST_PREFIX: where install.sh (or stream-triggering-data's build script) installed the library
 ST_PATH="${ST_PREFIX:-${HOME}/apps/stream-trigger}"
 
 cd ..

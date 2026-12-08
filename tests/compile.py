@@ -41,7 +41,7 @@ def compile_test(program, output, defines, modules, st_base_path):
         compiler="mpiamdclang++"
         extras=["--offload-arch=gfx942", *amd_flags, "--driver-mode=g++"]
     elif any("craype-accel-amd-gfx90a" in module for module in modules):
-        # Frontier: ROCm's amdclang++ (Cray CC's HIP compile has aborted since 2026-11-27).
+        # Frontier: ROCm's amdclang++ (Cray CC's HIP compile aborts with cce/21.0.4).
         # Not an MPI wrapper, so MPI and its GPU transport layer are linked by hand.
         # USE_TIOGA as ST's CMake sets it for gfx90a.
         compiler="amdclang++"
