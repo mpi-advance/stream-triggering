@@ -7,9 +7,9 @@ int MPIS_Is_matched(MPIS_Request* request, int* matched)
     MPIS_BINDING_ENTER
 
     using namespace Communication;
-    std::shared_ptr<Request>* internal_request = convert_request_ptr(request);
+    /* A match request is never itself matched */
     (*matched) =
-        (*internal_request)->is_matched() && (RequestState::MATCHED == (*request)->state);
+        !(*request)->match_handle && (*convert_request_ptr(request))->is_matched();
 
     MPIS_BINDING_EXIT
     return MPIS_SUCCESS;

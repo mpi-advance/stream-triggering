@@ -1,13 +1,20 @@
-
 #include "abstract/match.hpp"
+#include "queues/cxi/CXIQueue.hpp"
 #include "queues/cxi/libfabric_wrappers.hpp"
 #include "queues/cxi/requests/request_protocols.hpp"
-#include "queues/cxi/CXIQueue.hpp"
 #include "safety/gpu.hpp"
 #include "safety/libfabric.hpp"
 
-void LibfabricInstance::initialize_libfabric()
+/**
+ * @file CXIQueue.hip
+ * @brief Implementation for various methods and GPU kernels used by the CXIQueue.
+ */
+
+void LibfabricInstance::initialize_libfabric(MPI_Comm comm)
 {
+    int comm_size = -1;
+    force_mpi(MPI_Comm_size(comm, &comm_size));
+
     // Hints will be freed by helper call below
     struct fi_info* hints;
     hints = fi_allocinfo();
@@ -122,6 +129,8 @@ void LibfabricInstance::select_fi_nic(fi_info*& info)
 
 void LibfabricInstance::initialize_peer_addresses(MPI_Comm comm)
 {
+    int comm_size = -1;
+    force_mpi(MPI_Comm_size(comm, &comm_size));
     Print::out("Doing an allgather to get", comm_size, "ranks.");
     // Get our "cxi address"
     static constexpr size_t name_array_len = 100;
@@ -177,19 +186,19 @@ void CXIQueue::exchange_protocol(Request& req)
     }
     else
     {
-        /* RECV will get the protocl from the match. Not technically needed since it is
+        /* RECV will get the protocol from the match. Not technically needed since it is
          * defaulted to none */
         req.protocol = Communication::Protocol::NONE;
     }
 
     // Separate communicator to avoid matching conflicts.
-    req.start_protocol_exchange(protocol_phase);
+    req.start_protocol_exchange();
 }
 
 void CXIQueue::prepare_cxi_mr_key(Request& req)
 {
     /* Make sure request has the protocol exchange done */
-    req.wait_on_protcol();
+    req.wait_on_protocol();
 
     /* New request that prepares the user's request to be enqueued later */
     std::unique_ptr<CXIRequest> cxi_request = nullptr;
@@ -203,16 +212,16 @@ void CXIQueue::prepare_cxi_mr_key(Request& req)
                 cxi_request = std::make_unique<CXIRecvShared>(req, my_buffer);
                 break;
             case Communication::Protocol::EAGER:
-                cxi_request = std::make_unique<CXIRecvOneSided<true>>(
-                    req, my_buffer, libfab, libfab.get_peer(my_rank));
+                cxi_request = std::make_unique<CXIRecvEager>(req, my_buffer, libfab,
+                                                             libfab.get_peer(my_rank));
                 break;
             case Communication::Protocol::CREDIT:
                 cxi_request = std::make_unique<CXIRecvCredit>(req, my_buffer, libfab,
                                                               libfab.get_peer(my_rank));
                 break;
             case Communication::Protocol::RNDV:
-                cxi_request = std::make_unique<CXIRecvOneSided<false>>(
-                    req, my_buffer, libfab, libfab.get_peer(my_rank));
+                cxi_request = std::make_unique<CXIRecvRndv>(req, my_buffer, libfab,
+                                                            libfab.get_peer(my_rank));
                 break;
             case Communication::Protocol::SELF:
                 cxi_request = std::make_unique<CXIRecvSelf>(req, my_buffer);
@@ -282,11 +291,25 @@ LibfabricInstance::~LibfabricInstance()
     check_libfabric(fi_close(&(fabric)->fid));
 }
 
+/** @brief A GPU kernel for triggering a counter by adding a value to it.
+ * @details Note that to add to the counter, we have to assign a value to the MMIO
+ * address.
+ * @param [in, out] cntr The MMIO address of the NIC counter to add to.
+ * @param [in] value The value to add to the NIC counter.
+ */
 __global__ void add_to_counter(uint64_t* cntr, size_t value)
 {
     *cntr = value;
 }
 
+/** @brief A GPU kernel for triggering multiple counters in a single kernel.
+ * @details Currently this function only supports triggering by adding "1" to each
+ * counter (via assignment). The kernel also assumes that the object passed will fit in
+ * the kernel-argument space of a GPU (hence why it is not a pointer type).
+ * @param [in] triggers A struct containing an array of all of the addresses to trigger.
+ * @sa GPUTriggers
+ * @sa CompletionBufferFactory::MAX_GPU_COMPLETIONS
+ */
 __global__ void add_to_counters(GPUTriggers triggers)
 {
     for (int x = 0; x < triggers.actual_size; x++)
@@ -296,6 +319,13 @@ __global__ void add_to_counters(GPUTriggers triggers)
     }
 }
 
+/** @brief Spin wait on a memory address until it hits a specified value.
+ * @details Unlike ::add_to_counter(), the address passed to this function can be any GPU
+ * memory (as long as it can update while the GPU is reading it). Generally launched as a
+ * <<<1,1>>> kernel.
+ * @param [in] comp_addr The address of the value to spin on.
+ * @param [in] goal_value The goal value to reach.
+ */
 __global__ void wait_on_completion(volatile size_t* comp_addr, size_t goal_value)
 {
     size_t curr_value = *comp_addr;
@@ -305,6 +335,13 @@ __global__ void wait_on_completion(volatile size_t* comp_addr, size_t goal_value
     }
 }
 
+/** @brief Spin wait on multiple memory addresses until each hits a specified value.
+ * @details Each address is checked sequentially, and each address can have its own
+ * completion value. Like ::add_to_counters(), the parameter to this function is also
+ * assumed to fit in the kernel-argument space of a GPU.
+ * @param [in] completions A struct containing an array of completions to work over.
+ * @sa GPUCompletions
+ */
 __global__ void wait_on_completions(GPUCompletions completions)
 {
     for (int x = 0; x < completions.actual_size; x++)
@@ -317,46 +354,101 @@ __global__ void wait_on_completions(GPUCompletions completions)
     }
 }
 
-__global__ void eager_recv(volatile size_t* comp_addr, size_t goal_value,
-                           void* temp_buffer, void* user_buffer, size_t size,
-                           uint64_t* cntr, size_t value)
+/** @brief Spin wait on multiple memory addresses until each hits a specified value and
+ * then carry out any final copies to user buffers.
+ * @details The first phase of this function (the waiting) is akin to how
+ * ::wait_on_completions() works, though because this function may have more threads, only
+ * the first one actually does any waiting. Once all threads of the kernel have
+ * synchronized, the kernel iterates over @p copies to carry out copying from a buffer to
+ * the user's final buffer. The process of iterating is not parallelized among threads,
+ * but the copying of bytes is. All kernel threads then synchronize again before the first
+ * thread triggers each of the CTS counters in @p copies.
+ *
+ * This function must be launched as a single block.
+ *
+ * @param [in] completions A struct containing an array of completions to work over.
+ * @param [in] copies A struct containing an array of details on the copy operations to
+ * work on as well as the credit CTS counters to trigger.
+ * @sa GPUCompletions
+ */
+__global__ void wait_and_copy(GPUCompletions completions, GPUCreditCopies copies)
 {
-    int index       = blockIdx.x * blockDim.x + threadIdx.x;
-    int num_threads = blockDim.x * gridDim.x;
-
-    /* Wait on the data to come in*/
-    while (*comp_addr < goal_value)
-    {
-        // Do nothing
-    }
-
-    /* Unpack the data*/
-    double4* c_temp             = reinterpret_cast<double4*>(temp_buffer);
-    double4* c_user             = reinterpret_cast<double4*>(user_buffer);
-    size_t   max_complete_index = (size / sizeof(double4));
-    for (int i = index; i < max_complete_index; i += num_threads)
-    {
-        c_user[i] = c_temp[i];
-    }
+    const size_t index       = threadIdx.x;
+    const size_t num_threads = blockDim.x;
 
     if (0 == index)
     {
-        char* start_temp = reinterpret_cast<char*>(&c_temp[max_complete_index]);
-        char* start_user = reinterpret_cast<char*>(&c_user[max_complete_index]);
-        for (size_t remainder = 0; remainder < (size % sizeof(double4)); remainder++)
+        for (size_t x = 0; x < completions.actual_size; x++)
         {
-            start_user[remainder] = start_temp[remainder];
+            while (*(completions.buffer[x].comp_addr) < completions.buffer[x].goal_value)
+            {
+            }
         }
+    }
+    __syncthreads();
 
-        /* Trigger the Credit back*/
-        *cntr = value;
+    for (size_t c = 0; c < copies.actual_size; c++)
+    {
+        const double4* __restrict__ c_temp =
+            reinterpret_cast<const double4*>(copies.buffer[c].temp_buffer);
+        double4* __restrict__ c_user =
+            reinterpret_cast<double4*>(copies.buffer[c].user_buffer);
+        const size_t size               = copies.buffer[c].size;
+        const size_t max_complete_index = size / sizeof(double4);
+        for (size_t i = index; i < max_complete_index; i += num_threads)
+        {
+            c_user[i] = c_temp[i];
+        }
+        const size_t remainder = size % sizeof(double4);
+        if (index < remainder)
+        {
+            reinterpret_cast<char*>(&c_user[max_complete_index])[index] =
+                reinterpret_cast<const char*>(&c_temp[max_complete_index])[index];
+        }
+    }
+
+    /* Every thread is done with every staging slot before the credits go back */
+    __syncthreads();
+    if (0 == index)
+    {
+        for (size_t c = 0; c < copies.actual_size; c++)
+        {
+            *(copies.buffer[c].cntr) = 1;
+        }
     }
 }
 
+/** @brief A kernel specific to MI250X GPUs for flushing the GPU L2 buffer cache.
+ * @details This kernel is used by CXIQueue::flush_memory() (which is used when enqueueing
+ * the starts and waits of communication operations) to force the GPU to update
+ * coarse-grained GPU memory without needing intervention from the host (i.e.,
+ * hipDeviceSynchronize or hipStreamSynchronize). It directly invokes ROCm assembly.
+ * This function is only enable when CMake detects the MI250x (and adds the "USE_TIOGA"
+ * compiler definition)
+ */
 __global__ void flush_buffer()
 {
     asm volatile("buffer_wbl2");
 }
+
+#if defined(USE_TIOGA)
+/** @brief A special function for MI250X GPUs that need finer control over how memory gets
+ * flushed.
+ * @details This function helps with the HIP-based protocols that are copying multiple
+ * things at once, but need to ensure a particular ordering. This function carries out the
+ * "second" copy (aka the completion value and now done as a store) AFTER fencing on the
+ * completion/flush of the previous copy. The second copy (store) also has a fence after
+ * it. This kernel is intended only for coarse-grained memory on MI250X GPUs.
+ * @param [out] location The location to copy to (usually on a Peer's GPU)
+ * @param [in] value The value to write in the peer's GPU.
+ */
+__global__ void release_store(size_t* location, size_t value)
+{
+    __builtin_amdgcn_fence(__ATOMIC_RELEASE, "");
+    __hip_atomic_store(location, value, __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_SYSTEM);
+    __builtin_amdgcn_fence(__ATOMIC_RELEASE, "");
+}
+#endif
 
 WaitStatus CXIRequest::wait_gpu(hipStream_t* the_stream)
 {
@@ -365,19 +457,19 @@ WaitStatus CXIRequest::wait_gpu(hipStream_t* the_stream)
 
 WaitStatus CXIRecvCredit::wait_gpu(hipStream_t* the_stream)
 {
-    auto  buffer_size = base_req.get_size_of_buffer();
-    void* credit_buffer_slot =
-        (char*)credit_buffers +
-        (((num_times_started - 1) % Communication::MAX_CREDIT_SLACK) * buffer_size);
-    Print::out("<E> Enqueuing Credit Kernel", (size_t*)completion_buffer.address,
-               num_times_started, credit_buffer_slot, base_req.recv_buffer, buffer_size,
-               (uint64_t*)(triggered.gpu_mmio_addr));
-    eager_recv<<<1, 64, 0, *the_stream>>>(
-        (size_t*)completion_buffer.address, num_times_started, credit_buffer_slot,
-        base_req.recv_buffer, buffer_size, (uint64_t*)(triggered.gpu_mmio_addr), 1);
-    force_kernel();
-    triggered.up_use_count();
-    return WaitStatus::NOT_NEEDED;
+    /* The credit goes back from the waitall's wait_and_copy kernel */
+    credit_trigger_cntr.up_use_count();
+    return WaitStatus::CREDIT_FUSED;
+}
+
+GPUCreditCopy CXIRecvCredit::get_credit_copy()
+{
+    auto buffer_size = base_req.get_size_of_buffer();
+    return {
+        (char*)staging_buffers() +
+            (((num_times_started - 1) % Communication::MAX_CREDIT_SLACK) * buffer_size),
+        base_req.recv_buffer, buffer_size,
+        (uint64_t*)(credit_trigger_cntr.gpu_mmio_addr)};
 }
 
 void CXIQueue::enqueue_startall(std::vector<std::shared_ptr<Request>> requests)
@@ -394,20 +486,21 @@ void CXIQueue::enqueue_startall(std::vector<std::shared_ptr<Request>> requests)
     }
 #endif
 
-    GPUTriggers all_in_one;
-    size_t      num_reqs    = 0;
-    bool        should_bump = false;
+    GPUTriggers                           all_in_one;
+    size_t                                num_reqs    = 0;
+    bool                                  should_bump = false;
+    std::vector<std::shared_ptr<Request>> collectives;
     for (auto& req : requests)
     {
         if (Communication::Operation::BARRIER <= req->operation)
         {
-            HIPQueue::enqueue_operation(req);
+            collectives.push_back(req);
         }
         else
         {
             CXIObjects& cxi_req = request_map.at(req->getID());
             /* Start Request */
-            Print::out("Staring request:", req->getID());
+            Print::out("Starting request:", req->getID());
             TriggerStatus actions = cxi_req->start_cpu(*the_gpu_counter, my_stream);
             Print::out("Request action:", (int)actions);
 
@@ -416,9 +509,6 @@ void CXIQueue::enqueue_startall(std::vector<std::shared_ptr<Request>> requests)
             {
                 continue;
             }
-
-            /* Add request to be waited on. */
-            active_requests.push_back(req->getID());
 
             /* Enqueue global counter bump, if needed */
             if (!should_bump && (TriggerStatus::GLOBAL_BUMP == actions))
@@ -433,8 +523,7 @@ void CXIQueue::enqueue_startall(std::vector<std::shared_ptr<Request>> requests)
                 num_reqs++;
             }
 
-            if (TriggerStatus::NOT_NEEDED != actions &&
-                (0 == (num_reqs % CompletionBufferFactory::MAX_GPU_COMPLETIONS)))
+            if (CompletionBufferFactory::MAX_GPU_COMPLETIONS == num_reqs)
             {
                 all_in_one.actual_size = num_reqs;
                 Print::out("<E> Launching add_to_counters for", num_reqs, "requests.");
@@ -458,47 +547,89 @@ void CXIQueue::enqueue_startall(std::vector<std::shared_ptr<Request>> requests)
         add_to_counters<<<1, 1, 0, *my_stream>>>(all_in_one);
         force_kernel();
     }
+
+    if (!collectives.empty())
+    {
+        HIPQueue::enqueue_startall(collectives);
+    }
 }
 
-void CXIQueue::enqueue_waitall()
+void CXIQueue::enqueue_waitall(std::vector<std::shared_ptr<Request>> requests,
+                               MPI_Status*                           statuses)
 {
 #if defined(USE_TIOGA)
-    flush_memory(); // TODO: Refine this more so not all waitalls need this
+    flush_memory();  // TODO: Refine this more so not all waitalls need this
 #endif
     GPUCompletions all_in_one;
-    size_t         num_reqs = 0;
-    for (auto req : active_requests)
-    {
-        if (WaitStatus::GLOBAL_KERNEL == request_map.at(req)->wait_gpu(my_stream))
+    size_t         num_reqs        = 0;
+    bool           has_collectives = false;
+    /* CREDIT receives are copied, and their credit returned, by the wait kernel */
+    GPUCreditCopies copies;
+    copies.actual_size = 0;
+    auto launch_waits  = [&](const char* which) {
+        all_in_one.actual_size = num_reqs;
+        if (0 == copies.actual_size)
         {
-            all_in_one.buffer[num_reqs] = request_map.at(req)->get_gpu_completion();
-            Print::out("Waiting on request:", req, all_in_one.buffer[num_reqs].comp_addr,
+            Print::out("<E> Enqueuing wait_on_completions kernel", which);
+            wait_on_completions<<<1, 1, 0, *my_stream>>>(all_in_one);
+        }
+        else
+        {
+            Print::out("<E> Enqueuing wait_and_copy kernel", which);
+            wait_and_copy<<<1, 1024, 0, *my_stream>>>(all_in_one, copies);
+        }
+        force_kernel();
+        num_reqs           = 0;
+        copies.actual_size = 0;
+    };
+    for (auto& req : requests)
+    {
+        if (Communication::Operation::BARRIER <= req->operation)
+        {
+            has_collectives = true;
+            continue;
+        }
+        auto found = request_map.find(req->getID());
+        if (request_map.end() == found || !found->second->take_outstanding())
+        {
+            continue;
+        }
+        const WaitStatus wait = found->second->wait_gpu(my_stream);
+        if (WaitStatus::GLOBAL_KERNEL == wait || WaitStatus::CREDIT_FUSED == wait)
+        {
+            all_in_one.buffer[num_reqs] = found->second->get_gpu_completion();
+            Print::out("Waiting on request:", req->getID(),
+                       all_in_one.buffer[num_reqs].comp_addr,
                        all_in_one.buffer[num_reqs].goal_value);
             num_reqs++;
-            if (0 == (num_reqs % CompletionBufferFactory::MAX_GPU_COMPLETIONS))
+            if (WaitStatus::CREDIT_FUSED == wait)
             {
-                all_in_one.actual_size = num_reqs;
-                Print::out("<E> Enqueuing wait_on_completions kernel A");
-                wait_on_completions<<<1, 1, 0, *my_stream>>>(all_in_one);
-                force_kernel();
-                num_reqs = 0;
+                copies.buffer[copies.actual_size++] = found->second->get_credit_copy();
+            }
+            if (CompletionBufferFactory::MAX_GPU_COMPLETIONS == num_reqs ||
+                GPUCreditCopies::MAX_COPIES == copies.actual_size)
+            {
+                launch_waits("A");
             }
         }
     }
 
     if (num_reqs > 0)
     {
-        all_in_one.actual_size = num_reqs;
-        Print::out("<E> Enqueuing wait_on_completions kernel B");
-        wait_on_completions<<<1, 1, 0, *my_stream>>>(all_in_one);
-        force_kernel();
+        launch_waits("B");
     }
 
-    active_requests.clear();
-    // If there are any requests offloaded to CPU
-    if (entries.size() > 0)
+    /* Collectives are offloaded to the CPU; point-to-point positions get empty statuses
+     */
+    if (has_collectives)
     {
-        HIPQueue::enqueue_waitall();
+        HIPQueue::enqueue_waitall(requests, statuses);
+    }
+    else if (nullptr != statuses)
+    {
+        /* Skip the progress engine and stream wait: no CPU work to wait on */
+        std::vector<MPI_Request> nulls(requests.size(), MPI_REQUEST_NULL);
+        force_mpi(MPI_Waitall(nulls.size(), nulls.data(), statuses));
     }
 }
 

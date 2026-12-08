@@ -26,8 +26,7 @@ int main(int argc, char* argv[])
                        MPI_COMM_WORLD, Benchmark::mem_info, &my_reqs[SEND_REQ]);
     }
 
-    MPIS_Match(&my_reqs[0], MPI_STATUS_IGNORE);
-    MPIS_Match(&my_reqs[1], MPI_STATUS_IGNORE);
+    Common::match_in_place(2, my_reqs);
 
     auto do_cycles = [&](int num_cycles) {
         using namespace Benchmark;
@@ -36,7 +35,7 @@ int main(int argc, char* argv[])
             if (0 == rank)
             {
 #ifdef THREAD_BACKEND
-                MPIS_Queue_wait(my_queue);
+                MPIS_Queue_wait(&my_queue);
 #endif
                 // Ping side
                 pack_buffer<<<NUM_BLOCKS, BLOCK_SIZE, 0, bench_stream>>>(
@@ -45,10 +44,10 @@ int main(int argc, char* argv[])
                 device_sync();
 #endif
                 MPIS_Enqueue_startall(my_queue, 2, my_reqs);
-                MPIS_Enqueue_waitall(my_queue);
+                MPIS_Enqueue_waitall(my_queue, 2, my_reqs, MPI_STATUSES_IGNORE);
 
                 // #ifdef THREAD_BACKEND
-                //                 MPIS_Queue_wait(my_queue);
+                //                 MPIS_Queue_wait(&my_queue);
                 // #endif
                 // print_buffer<<<NUM_BLOCKS, BLOCK_SIZE, 0, bench_stream>>>(
                 //     (int*)recv_buffer, BUFFER_SIZE, i, rank);
@@ -56,9 +55,9 @@ int main(int argc, char* argv[])
             else
             {
                 MPIS_Enqueue_start(my_queue, &my_reqs[RECV_REQ]);
-                MPIS_Enqueue_waitall(my_queue);
+                MPIS_Enqueue_wait(my_queue, &my_reqs[RECV_REQ], MPI_STATUS_IGNORE);
 #ifdef THREAD_BACKEND
-                MPIS_Queue_wait(my_queue);
+                MPIS_Queue_wait(&my_queue);
 #endif
                 // print_buffer<<<NUM_BLOCKS, BLOCK_SIZE, 0, bench_stream>>>(
                 //     (int*)recv_buffer, BUFFER_SIZE, i, rank);
@@ -68,11 +67,11 @@ int main(int argc, char* argv[])
                 device_sync();
 #endif
                 MPIS_Enqueue_start(my_queue, &my_reqs[SEND_REQ]);
-                MPIS_Enqueue_waitall(my_queue);
+                MPIS_Enqueue_wait(my_queue, &my_reqs[SEND_REQ], MPI_STATUS_IGNORE);
             }
         }
 
-        MPIS_Queue_wait(my_queue);
+        MPIS_Queue_wait(&my_queue);
     };
 
     Benchmark::run_experiment(do_cycles);

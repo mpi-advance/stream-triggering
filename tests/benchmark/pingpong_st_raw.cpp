@@ -40,10 +40,8 @@ int main(int argc, char* argv[])
                         &my_other_reqs[SEND_REQ]);
     }
 
-    MPIS_Match(&my_reqs[0], MPI_STATUS_IGNORE);
-    MPIS_Match(&my_reqs[1], MPI_STATUS_IGNORE);
-    MPIS_Match(&my_other_reqs[0], MPI_STATUS_IGNORE);
-    MPIS_Match(&my_other_reqs[1], MPI_STATUS_IGNORE);
+    Common::match_in_place(2, my_reqs);
+    Common::match_in_place(2, my_other_reqs);
 
     auto do_cycles = [&](int num_cycles) {
         using namespace Benchmark;
@@ -58,18 +56,18 @@ int main(int argc, char* argv[])
         for (int i = 0; i < num_cycles; i++)
         {
 #ifdef THREAD_BACKEND
-            MPIS_Queue_wait(my_queue);
+            MPIS_Queue_wait(&my_queue);
             device_sync();
 #endif
             MPIS_Enqueue_startall(my_queue, 2, active_request_ptr);
-            MPIS_Enqueue_waitall(my_queue);
+            MPIS_Enqueue_waitall(my_queue, 2, active_request_ptr, MPI_STATUSES_IGNORE);
 
             MPIS_Request* temp_reqs = active_request_ptr;
             active_request_ptr      = inactive_request_ptr;
             inactive_request_ptr    = temp_reqs;
         }
 
-        MPIS_Queue_wait(my_queue);
+        MPIS_Queue_wait(&my_queue);
     };
 
     Benchmark::run_experiment(do_cycles, true, false);
