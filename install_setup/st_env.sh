@@ -77,6 +77,8 @@ st_cluster_env() {
     elif [[ "$cluster" == *"frontier"* ]]; then
         export HSA_XNACK=1
         export LD_LIBRARY_PATH=${CRAY_LD_LIBRARY_PATH}:${LD_LIBRARY_PATH}
+        # OLCF's GPU-aware Cray MPICH settings: without them Cray MPICH segfaults on-node at 1-4 KiB
+        export GTL_ENABLE_HSA_IPC_SIGNAL_CACHE=1 HSA_ENABLE_IPC_MODE_LEGACY=1
         export ST_LAUNCHER="${ST_LAUNCHER:-srun --network=single_node_vni,job_vni,res_tles=1024 -c7 --gpus-per-task=1 --gpu-bind=closest}"
     fi
 }

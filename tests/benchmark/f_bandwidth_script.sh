@@ -61,8 +61,6 @@ run_test_instance() {
     local ppn="$6"
     local custom_label="$7"
 
-    TLES=$((1024 / $ppn))
-    
     # Determine executable name
     local exec_name="${base_test}"
     if [[ "$mode" == "db" ]]; then
@@ -89,7 +87,7 @@ run_test_instance() {
         profiler_cmd="rocprofv3 --sys-trace --output-format pftrace --"
     fi
 
-    srun --network=single_node_vni,job_vni,def_tles=$TLES -N "$n_nodes" --ntasks-per-node="$ppn" \
+    ${ST_LAUNCHER} -N "$n_nodes" --ntasks-per-node="$ppn" \
          --time="$TIME" --output="$TARGET" --open-mode=append \
          "${exec_path}" "$NUM_ITERS" "$BUFF_SIZE"
 }
