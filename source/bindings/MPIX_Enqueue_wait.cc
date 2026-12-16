@@ -7,7 +7,7 @@ int MPIS_Enqueue_wait(MPIS_Queue queue, MPIS_Request* request, MPI_Status* statu
 {
     MPIS_BINDING_ENTER
     using namespace Communication;
-    Queue* the_queue = (Queue*)(queue);
+    Queue* the_queue = convert_queue(queue);
 
     std::shared_ptr<Request>* internal_request =
         convert_request_ptr(request, {Request::State::MATCHED, Request::State::ACTIVE});

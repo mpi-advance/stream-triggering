@@ -8,7 +8,7 @@ int MPIS_Waitall(int len, MPIS_Request requests[], MPI_Status statuses[])
     MPIS_BINDING_ENTER
 
     using namespace Communication;
-    Queue*                                the_queue = (Queue*)(ACTIVE_QUEUE);
+    Queue*                                the_queue = get_active_queue();
     std::vector<std::shared_ptr<Request>> internal_requests;
     internal_requests.reserve(len);
 

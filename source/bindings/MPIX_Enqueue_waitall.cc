@@ -8,7 +8,7 @@ int MPIS_Enqueue_waitall(MPIS_Queue queue, int len, MPIS_Request requests[],
 {
     MPIS_BINDING_ENTER
     using namespace Communication;
-    Queue*                                the_queue = (Queue*)(queue);
+    Queue*                                the_queue = convert_queue(queue);
     std::vector<std::shared_ptr<Request>> all_requests(len);
 
     for (int i = 0; i < len; ++i)

@@ -18,7 +18,8 @@ enum
     MPIS_SUCCESS               = 0,
     MPIS_NOT_READY             = -1,
     MPIS_INVALID_REQUEST_STATE = -2,
-    MPIS_UNSUPPORTED_BEHAVIOR  = -3,
+    MPIS_INVALID_QUEUE         = -3,
+    MPIS_UNSUPPORTED_BEHAVIOR  = -4,
 };
 
 extern const uintptr_t    MPIS_QUEUE_NULL;

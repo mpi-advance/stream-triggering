@@ -48,6 +48,11 @@ int MPIS_Queue_create(MPIS_Queue* queue, MPIS_Queue_type type, MPI_Info,
 {
     MPIS_BINDING_ENTER
 
+    if (MPIS_QUEUE_NULL != ACTIVE_QUEUE)
+    {
+        throw std::runtime_error("There is already an active queue");
+    }
+
     Queue* the_queue;
     switch (type)
     {
@@ -78,16 +83,8 @@ int MPIS_Queue_create(MPIS_Queue* queue, MPIS_Queue_type type, MPI_Info,
         default:
             throw std::runtime_error("Queue type not enabled");
     }
-    *queue = (MPIS_Queue)the_queue;
-
-    if (MPIS_QUEUE_NULL == ACTIVE_QUEUE)
-    {
-        ACTIVE_QUEUE = (MPIS_Queue)the_queue;
-    }
-    else
-    {
-        throw std::runtime_error("There is already an active queue");
-    }
+    *queue       = (MPIS_Queue)the_queue;
+    ACTIVE_QUEUE = (MPIS_Queue)the_queue;
 
     MPIS_BINDING_EXIT
     return MPIS_SUCCESS;
