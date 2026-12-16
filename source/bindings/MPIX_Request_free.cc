@@ -10,7 +10,7 @@ int MPIS_Request_free(MPIS_Request* request)
     using namespace Communication;
 
     /* Early exit to avoid deleting memory we shouldn't */
-    if (nullptr == request || MPIS_REQUEST_NULL == *request)
+    if (is_null_request(request))
     {
         Print::out("Not freeing null request.");
         return MPIS_SUCCESS;
@@ -21,7 +21,7 @@ int MPIS_Request_free(MPIS_Request* request)
         /* Finish the match first, so its new requests don't stay MATCHING (they
          * couldn't be started or freed). Match requests only own that list. */
         std::vector<std::shared_ptr<Request>>* matching = convert_match_request(*request);
-        Queue*                                 the_queue = (Queue*)(ACTIVE_QUEUE);
+        Queue*                                 the_queue = get_active_queue();
         the_queue->finalize_match(*matching);
         delete matching;
     }
@@ -32,7 +32,7 @@ int MPIS_Request_free(MPIS_Request* request)
             request,
             {Request::State::UNMATCHED, Request::State::MATCHED, Request::State::ACTIVE});
         /* Tell the global queue that it needs to free resources related to this request*/
-        Queue* the_queue = (Queue*)(ACTIVE_QUEUE);
+        Queue* the_queue = get_active_queue();
         the_queue->request_free(*internal_request);
         /* Delete underlying request object allocated to
          * MPIS_Request_struct.internal_request */

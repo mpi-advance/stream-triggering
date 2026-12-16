@@ -69,6 +69,69 @@ struct MPISException : public std::runtime_error
     int code;  //!< Error code associated with the exception.
 };
 
+/** @brief Helper to check if MPIS_Request objects or handles are null.
+ * @param [in] request A pointer to the MPIS_Request object to check.
+ * @return True if pointer is null, or object at pointer is MPIS_REQUEST_NULL. False
+ * otherwise.
+ */
+static inline bool is_null_request(const MPIS_Request* request)
+{
+    return nullptr == request || MPIS_REQUEST_NULL == *request;
+}
+
+/** @brief Enforce that an MPIS_Request is not MPIS_REQUEST_NULL.
+ * @details Will throw an MPISException if the parameter is MPIS_REQUEST_NULL.
+ * @param [in] request The MPIS_Request object to check.
+ */
+static inline void check_not_null(MPIS_Request request)
+{
+    if (MPIS_REQUEST_NULL == request)
+    {
+        throw MPISException(MPIS_INVALID_REQUEST_STATE,
+                            "Invalid Request: MPIS_REQUEST_NULL");
+    }
+}
+
+class Queue;
+
+/** @brief Helper to check if MPIS_Queue objects or handles are null.
+ * @param [in] queue A pointer to the MPIS_Queue object to check.
+ * @return True if pointer is null, or object at pointer is MPIS_QUEUE_NULL. False
+ * otherwise.
+ */
+static inline bool is_null_queue(const MPIS_Queue* queue)
+{
+    return nullptr == queue || MPIS_QUEUE_NULL == *queue;
+}
+
+/** @brief Helper to convert the C MPIS_Queue to the internal C++ Queue pointer.
+ * @details If the queue is null (MPIS_QUEUE_NULL), an MPISException is thrown.
+ * @param [in] queue The MPIS_Queue to convert.
+ * @return A pointer to the underlying Queue object.
+ */
+static inline Queue* convert_queue(MPIS_Queue queue)
+{
+    if (MPIS_QUEUE_NULL == queue)
+    {
+        throw MPISException(MPIS_INVALID_QUEUE, "Invalid Queue: MPIS_QUEUE_NULL");
+    }
+    return (Queue*)(queue);
+}
+
+/** @brief Get the pointer to the current active queue (ACTIVE_QUEUE).
+ * @details Will throw an MPISException if no ACTIVE_QUEUE has been set.
+ * @return The C++ Queue pointer under ACTIVE_QUEUE.
+ */
+static inline Queue* get_active_queue()
+{
+    if (MPIS_QUEUE_NULL == ACTIVE_QUEUE)
+    {
+        throw MPISException(MPIS_INVALID_QUEUE,
+                            "No active queue (call MPIS_Queue_create first)");
+    }
+    return (Queue*)(ACTIVE_QUEUE);
+}
+
 /**
  * \defgroup converters C <-> C++ Request Conversion Functions
  * @brief Any function that helps convert from the C MPIS_Request to the internal
@@ -81,18 +144,19 @@ struct MPISException : public std::runtime_error
 /** @brief Convert from MPIS_Request to internal representation. Checks state.
  * @details Converts from MPIS_Request object (not a pointer to one) to a pointer to a
  * shared pointer of Communication::Request. Will also check that the MPIS_Request has the
- * requested Communication::Request::State before converting.
+ * requested Communication::Request::State, and is not null before converting.
  *
  * @ingroup converters
  * @param [in] request An MPIS_Request request object to convert from.
  * @param [in] allowed A set of Communication::Request::State that the converted
  * Communication::Request is allowed to be in.
  * @return Pointer to shared pointer of Communication::Request. Throws exception if
- * invalid state.
+ * invalid state or null.
  */
 static inline std::shared_ptr<Communication::Request>* convert_request(
     MPIS_Request request, std::initializer_list<Communication::Request::State> allowed)
 {
+    check_not_null(request);
     auto* internal = reinterpret_cast<std::shared_ptr<Communication::Request>*>(
         (request->internal_request));
     if (request->match_handle ||
@@ -113,7 +177,7 @@ static inline std::shared_ptr<Communication::Request>* convert_request(
  * @param [in] allowed A set of Communication::Request::State that the converted
  * Communication::Request is allowed to be in.
  * @return Pointer to shared pointer of Communication::Request. Throws exception if
- * invalid state.
+ * invalid state or if the passed pointer holds MPIS_REQUEST_NULL.
  */
 static inline std::shared_ptr<Communication::Request>* convert_request_ptr(
     MPIS_Request* request, std::initializer_list<Communication::Request::State> allowed)
@@ -121,9 +185,10 @@ static inline std::shared_ptr<Communication::Request>* convert_request_ptr(
     return convert_request(*request, allowed);
 }
 
-/** @brief Get internal representation from an MPIS_Request representing a match operation.
+/** @brief Get internal representation from an MPIS_Request representing a match
+ * operation.
  * @details Will throw an MPISException if the MPIS_Request is not from a match operation
- * (aka MPIS_Request_struct::match_handle is false).
+ * (aka MPIS_Request_struct::match_handle is false), or is a null request.
  * @param [in] request An MPIS_Request request object to convert from.
  * @return The vector of shared pointers of Communication::Request objects that the input
  * handle was a pointer to.
@@ -131,6 +196,7 @@ static inline std::shared_ptr<Communication::Request>* convert_request_ptr(
 static inline std::vector<std::shared_ptr<Communication::Request>>* convert_match_request(
     MPIS_Request request)
 {
+    check_not_null(request);
     if (!request->match_handle)
     {
         throw MPISException(MPIS_INVALID_REQUEST_STATE, "Invalid Request state!");

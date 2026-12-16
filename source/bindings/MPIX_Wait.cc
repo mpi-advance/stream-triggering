@@ -10,12 +10,12 @@ int MPIS_Wait(MPIS_Request* request, MPI_Status* status)
     using namespace Communication;
 
     /* Early exit */
-    if (nullptr == request || MPIS_REQUEST_NULL == *request)
+    if (is_null_request(request))
     {
         return MPIS_SUCCESS;
     }
 
-    Queue* the_queue = (Queue*)(ACTIVE_QUEUE);
+    Queue* the_queue = get_active_queue();
 
     /* Can only wait on "match" requests ATM; TODO: Give the user a status object back*/
     std::vector<std::shared_ptr<Request>>* matching = convert_match_request(*request);

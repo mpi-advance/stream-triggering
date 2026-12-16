@@ -12,7 +12,7 @@ int MPIS_Imatchall(int len, MPIS_Request tomatch[], MPIS_Request newrequests[], 
     MPIS_BINDING_ENTER
 
     using namespace Communication;
-    Queue* the_queue = (Queue*)(ACTIVE_QUEUE);
+    Queue* the_queue = get_active_queue();
 
     /* Check every original before creating anything */
     std::vector<std::shared_ptr<Request>> originals;
