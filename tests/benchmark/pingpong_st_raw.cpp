@@ -45,12 +45,6 @@ int main(int argc, char* argv[])
 
     auto do_cycles = [&](int num_cycles) {
         using namespace Benchmark;
-        void* active_send_buffer = send_buffer;
-        void* active_recv_buffer = recv_buffer;
-
-        void* inactive_send_buffer = (char*)send_buffer + offset;
-        void* inactive_recv_buffer = (char*)recv_buffer + offset;
-
         MPIS_Request* active_request_ptr   = my_reqs;
         MPIS_Request* inactive_request_ptr = my_other_reqs;
         for (int i = 0; i < num_cycles; i++)
@@ -59,8 +53,20 @@ int main(int argc, char* argv[])
             MPIS_Queue_wait(&my_queue);
             device_sync();
 #endif
-            MPIS_Enqueue_startall(my_queue, 2, active_request_ptr);
-            MPIS_Enqueue_waitall(my_queue, 2, active_request_ptr, MPI_STATUSES_IGNORE);
+            if (0 == rank)
+            {
+                // Ping, then wait for the pong
+                MPIS_Enqueue_startall(my_queue, 2, active_request_ptr);
+                MPIS_Enqueue_waitall(my_queue, 2, active_request_ptr, MPI_STATUSES_IGNORE);
+            }
+            else
+            {
+                // Pong only once the ping has arrived
+                MPIS_Enqueue_start(my_queue, &active_request_ptr[RECV_REQ]);
+                MPIS_Enqueue_wait(my_queue, &active_request_ptr[RECV_REQ], MPI_STATUS_IGNORE);
+                MPIS_Enqueue_start(my_queue, &active_request_ptr[SEND_REQ]);
+                MPIS_Enqueue_wait(my_queue, &active_request_ptr[SEND_REQ], MPI_STATUS_IGNORE);
+            }
 
             MPIS_Request* temp_reqs = active_request_ptr;
             active_request_ptr      = inactive_request_ptr;
